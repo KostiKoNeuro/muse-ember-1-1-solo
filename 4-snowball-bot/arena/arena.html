@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snowball Arena</title>
+<style>
+  :root { --blue: #3d7bff; --red: #ff4d5e; --ink: #0d1b2e; --snow: #f4f8ff; }
+  html, body { margin: 0; height: 100%; background: #0b1626; color: #fff; font-family: 'Segoe UI', system-ui, sans-serif; overflow: hidden; }
+  #wrap { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  #hud { width: 1200px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; padding: 10px 0; transform-origin: top center; }
+  .team { display: flex; flex-direction: column; gap: 2px; }
+  .team.r { text-align: right; }
+  .tname { font-size: 30px; font-weight: 800; letter-spacing: .5px; }
+  .b .tname { color: var(--blue); } .r .tname { color: var(--red); }
+  .tlabel { font-size: 17px; opacity: .9; text-transform: uppercase; letter-spacing: 2px; font-weight: 700; }
+  .tplan { font-size: 15px; opacity: .85; font-style: italic; min-height: 18px; }
+  #mid { text-align: center; }
+  #score { font-size: 54px; font-weight: 900; line-height: 1; }
+  #score .b { color: var(--blue); } #score .r { color: var(--red); }
+  #info { font-size: 15px; opacity: .75; margin-top: 4px; letter-spacing: 1px; }
+  canvas { display: block; border-radius: 14px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+  #overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+  #banner { font-size: 72px; font-weight: 900; text-shadow: 0 6px 30px rgba(0,0,0,.6); opacity: 0; transition: opacity .3s, transform .3s; transform: scale(.9); text-align: center; }
+  #banner.on { opacity: 1; transform: scale(1); }
+  #banner small { display: block; font-size: 26px; font-weight: 600; opacity: .85; margin-top: 8px; }
+  #help { position: absolute; bottom: 8px; left: 0; right: 0; text-align: center; font-size: 13px; opacity: .45; }
+  #err { position: absolute; top: 10px; left: 10px; right: 10px; color: #ffb3b3; font: 14px monospace; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud">
+    <div class="team b"><div class="tlabel" id="bl">Blue</div><div class="tname" id="bn">…</div><div class="tplan" id="bp"></div></div>
+    <div id="mid"><div id="score"><span class="b" id="sb">0</span> : <span class="r" id="sr">0</span></div><div id="info">ROUND 1</div></div>
+    <div class="team r"><div class="tlabel" id="rl">Red</div><div class="tname" id="rn">…</div><div class="tplan" id="rp"></div></div>
+  </div>
+  <canvas id="c" width="1200" height="700"></canvas>
+</div>
+<div id="overlay"><div id="banner"></div></div>
+<div id="help">Space: start / pause · 1 2 4: speed · R: restart match · N: next round · H: hide this line</div>
+<div id="err"></div>
+<script src="engine.js"></script>
+<script>
+(function () {
+  'use strict';
+  const q = new URLSearchParams(location.search);
+  const P = {
+    // Default = the match that counts: the model's bot vs the channel champion (03.12: opened without parameters,
+    // the page used to play Frost Boss vs Dummy and Kostya took Dummy for the model's bot).
+    blue: q.get('blue') || 'bots/my-bot.js', red: q.get('red') || 'bots/champion.js',
+    blueLabel: q.get('blueLabel') || (q.get('blue') ? 'Blue' : 'Model'), redLabel: q.get('redLabel') || (q.get('red') ? 'Red' : 'Champion'),
+    rounds: +q.get('rounds') || 5, seed: +q.get('seed') || 1, speed: +q.get('speed') || 1,
+    auto: q.get('auto') === '1', all: q.get('all') === '1', mute: q.get('mute') === '1'
+  };
+  const R = SnowArena.RULES, W = R.fieldW, H = R.fieldH;
+  const cv = document.getElementById('c'), g = cv.getContext('2d');
+  const $ = id => document.getElementById(id);
+  const err = m => { $('err').textContent += m + '\n'; };
+
+  // ---------- load bots: each file calls registerBot({ name, plan, think }) ----------
+  function loadBot(src) {
+    return new Promise((res, rej) => {
+      let def = null;
+      window.registerBot = d => { def = d; };
+      const s = document.createElement('script');
+      s.src = src + (src.includes('?') ? '&' : '?') + 'v=' + Date.now();
+      s.onload = () => def && typeof def.think === 'function' ? res({
+        name: String(def.name || src).slice(0, 30), plan: String(def.plan || '').slice(0, 90), src: src.replace(/^.*\//, ''),
+        think: (st, mem) => def.think.call(def, st, mem)
+      }) : rej(new Error(src + ': registerBot({ name, plan, think }) was not called'));
+      s.onerror = () => rej(new Error('cannot load ' + src));
+      document.head.appendChild(s);
+    });
+  }
+
+  // ---------- sound (Web Audio, no files) ----------
+  let ac = null;
+  function audio() { if (!ac && !P.mute) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} } return ac; }
+  function noise(dur, freq, vol, type) {
+    const a = audio(); if (!a) return;
+    const n = Math.floor(a.sampleRate * dur), buf = a.createBuffer(1, n, a.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 2);
+    const src = a.createBufferSource(); src.buffer = buf;
+    const f = a.createBiquadFilter(); f.type = type || 'lowpass'; f.frequency.value = freq;
+    const gn = a.createGain(); gn.gain.value = vol;
+    src.connect(f); f.connect(gn); gn.connect(a.destination); src.start();
+  }
+  function tone(f0, f1, dur, vol, type) {
+    const a = audio(); if (!a) return;
+    const o = a.createOscillator(), gn = a.createGain(); o.type = type || 'triangle';
+    o.frequency.setValueAtTime(f0, a.currentTime); o.frequency.exponentialRampToValueAtTime(f1, a.currentTime + dur);
+    gn.gain.setValueAtTime(vol, a.currentTime); gn.gain.exponentialRampToValueAtTime(0.001, a.currentTime + dur);
+    o.connect(gn); gn.connect(a.destination); o.start(); o.stop(a.currentTime + dur);
+  }
+  const sfx = {
+    throw: () => noise(0.12, 1800, 0.08, 'bandpass'),
+    hit: big => { noise(big ? 0.35 : 0.2, big ? 600 : 900, big ? 0.5 : 0.35); tone(220, 90, 0.18, 0.15); },
+    wall: () => noise(0.15, 500, 0.18),
+    breakw: () => noise(0.6, 350, 0.5),
+    ko: () => { tone(500, 70, 0.6, 0.25, 'sawtooth'); noise(0.5, 400, 0.3); },
+    gift: () => { tone(880, 1320, 0.15, 0.15); setTimeout(() => tone(1320, 1760, 0.2, 0.15), 120); },
+    pickup: () => { tone(660, 1760, 0.3, 0.2, 'square'); },
+    win: () => [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone(f, f, 0.35, 0.18), i * 130))
+  };
+
+  // ---------- static background ----------
+  const bg = document.createElement('canvas'); bg.width = W; bg.height = H;
+  (function paintBg() {
+    const b = bg.getContext('2d');
+    const gr = b.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, '#eef5ff'); gr.addColorStop(1, '#dbe8fb');
+    b.fillStyle = gr; b.fillRect(0, 0, W, H);
+    const rnd = SnowArena.makeRng(42);
+    for (let i = 0; i < 2600; i++) { b.fillStyle = `rgba(120,150,200,${rnd() * 0.12})`; b.beginPath(); b.arc(rnd() * W, rnd() * H, rnd() * 2.2 + 0.3, 0, 7); b.fill(); }
+    for (let i = 0; i < 500; i++) { b.fillStyle = 'rgba(255,255,255,.9)'; b.fillRect(rnd() * W, rnd() * H, 1.5, 1.5); }
+    b.setLineDash([10, 12]); b.strokeStyle = 'rgba(90,120,170,.35)'; b.lineWidth = 3;
+    b.beginPath(); b.moveTo(W / 2, 0); b.lineTo(W / 2, H); b.stroke(); b.setLineDash([]);
+    b.beginPath(); b.arc(W / 2, H / 2, 60, 0, 7); b.stroke();
+  })();
+
+  // ---------- state ----------
+  let bots = null, S = null, round = 0, /* match */ wins = [0, 0], running = false, speed = P.speed, acc = 0, last = 0;
+  let parts = [], trail = [], shake = 0, slowmo = 0, bannerT = 0, matchOver = false, roundEndT = -1;
+  const COL = ['#3d7bff', '#ff4d5e'], COLD = ['#1f4fc4', '#c42a3a'];
+
+  // team index on screen: 0 = blue (left). In even rounds bots swap sides, colours follow the bot.
+  const sideBot = r => (r % 2 === 0 ? [1, 0] : [0, 1]);   // which bot plays left/right in round r
+
+  function setHud() {
+    $('bn').textContent = bots[0].name; $('rn').textContent = bots[1].name;
+    $('bp').textContent = bots[0].plan ? '“' + bots[0].plan + '”' : ''; $('rp').textContent = bots[1].plan ? '“' + bots[1].plan + '”' : '';
+    $('bl').textContent = P.blueLabel; $('rl').textContent = P.redLabel;
+    $('sb').textContent = wins[0]; $('sr').textContent = wins[1];
+    const t = S ? Math.max(0, R.roundTime - S.t) : R.roundTime;
+    $('info').textContent = `ROUND ${round} / ${P.rounds} · ${t.toFixed(0)}s` + (speed !== 1 ? ` · ×${speed}` : '');
+  }
+
+  function banner(html, t) { const b = $('banner'); b.innerHTML = html; b.classList.add('on'); bannerT = t || 1.8; }
+
+  function startRound(r) {
+    round = r; const sb = sideBot(r);
+    S = SnowArena.newRound({ bots: [bots[sb[0]], bots[sb[1]]], seed: P.seed * 1000 + r, layout: r - 1, round: r, score: [wins[sb[0]], wins[sb[1]]] });
+    S.side = sb; parts = []; trail = []; roundEndT = -1; slowmo = 0;
+    if (!(r === 1 && !running)) banner(`ROUND ${r}<small>${r % 2 === 0 ? 'sides swapped' : 'fight!'}</small>`, 1.4);   // round 1 waits for SPACE: the versus card stays readable
+    setHud();
+  }
+
+  function newMatch() { wins = [0, 0]; matchOver = false; startRound(1); }
+
+  function onEvents(evs) {
+    for (const e of evs) {
+      const col = e.team !== undefined ? COL[S.side[e.team]] : '#fff';
+      if (e.type === 'throw') sfx.throw();
+      else if (e.type === 'hit') {
+        sfx.hit(e.big); shake = Math.max(shake, e.big ? 10 : 5);
+        burst(e.x, e.y, e.big ? 28 : 16, '#fff', e.big ? 5 : 3.5);
+        if (e.friendly) floatText(e.x, e.y - 30, 'FRIENDLY FIRE!', '#ffcc00');
+      } else if (e.type === 'wallhit') { sfx.wall(); burst(e.x, e.y, 8, '#fff', 2.5); }
+      else if (e.type === 'wallbreak') { sfx.breakw(); shake = 12; for (let i = 0; i < 40; i++) burst(e.x + (Math.random() - .5) * e.w, e.y + (Math.random() - .5) * e.h, 1, '#fff', 6); }
+      else if (e.type === 'fall') burst(e.x, e.y, 6, '#fff', 1.5);
+      else if (e.type === 'ko') { sfx.ko(); shake = 16; burst(e.x, e.y, 40, col, 5); floatText(e.x, e.y - 40, 'MELTED!', col); }
+      else if (e.type === 'melt') { burst(e.x, e.y, 14, '#9cc9ff', 3); }
+      else if (e.type === 'storm') { noise(0.25, 2500, 0.15, 'highpass'); burst(e.x, e.y, 10, '#bfe3ff', 3); floatText(e.x, e.y - 34, 'FREEZING!', '#7fc8ff'); }
+      else if (e.type === 'gift') { sfx.gift(); floatText(W / 2, H / 2 - 50, 'GIFT!', '#ff3355'); }
+      else if (e.type === 'pickup') { sfx.pickup(); burst(e.x, e.y, 30, '#ffd23f', 4); floatText(e.x, e.y - 40, 'BIG SNOWBALL', '#ffb000'); }
+      else if (e.type === 'end') { slowmo = 1.0; roundEndT = 2.6; }
+    }
+  }
+
+  function burst(x, y, n, color, sp) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * 6.283, v = (Math.random() * 0.8 + 0.2) * sp * 60;
+      parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5 + Math.random() * 0.5, max: 1, r: Math.random() * 3 + 1.5, color });
+    }
+  }
+  function floatText(x, y, text, color) { parts.push({ x, y, vx: 0, vy: -40, life: 1.3, max: 1.3, text, color }); }
+
+  function finishRound() {
+    const w = S.winner;
+    const bw = w === -1 ? -1 : S.side[w];
+    if (bw >= 0) wins[bw]++;
+    setHud();
+    const need = Math.floor(P.rounds / 2) + 1;
+    if ((!P.all && (wins[0] >= need || wins[1] >= need)) || round >= P.rounds) {
+      matchOver = true; running = false;
+      const mw = wins[0] === wins[1] ? -1 : wins[0] > wins[1] ? 0 : 1;
+      sfx.win();
+      banner(mw === -1 ? `DRAW<small>${wins[0]} : ${wins[1]}</small>` :
+        `<span style="color:${COL[mw]}">${bots[mw].name}</span> WINS<small>${wins[0]} : ${wins[1]}</small>`, 1e9);
+      const result = { wins: wins.slice(), winner: mw, names: bots.map(b => b.name) };
+      window.__result = result; console.log('RESULT ' + JSON.stringify(result));
+    } else {
+      banner(bw === -1 ? 'DRAW' : `<span style="color:${COL[bw]}">${bots[bw].name}</span> takes round ${round}`, 1.6);
+      setTimeout(() => { if (!matchOver) startRound(round + 1); }, 1700);
+    }
+  }
+
+  // ---------- drawing ----------
+  function snowman(u, color, dark) {
+    const x = u.x, y = u.y, r = R.unitRadius;
+    if (!u.alive) {   // puddle + hat
+      g.fillStyle = 'rgba(160,190,230,.55)'; g.beginPath(); g.ellipse(x, y + 6, r + 10, r * 0.55, 0, 0, 7); g.fill();
+      g.fillStyle = dark; g.fillRect(x - 10, y + 2, 20, 5); g.fillRect(x - 6, y - 6, 12, 9);
+      return;
+    }
+    g.fillStyle = 'rgba(40,70,120,.18)'; g.beginPath(); g.ellipse(x + 4, y + r * 0.9, r * 1.1, r * 0.45, 0, 0, 7); g.fill();
+    const flash = u.hitT > 0;
+    const body = (cx, cy, rr) => {
+      const gr = g.createRadialGradient(cx - rr * .35, cy - rr * .4, rr * .2, cx, cy, rr);
+      gr.addColorStop(0, '#fff'); gr.addColorStop(1, flash ? '#ffc2c2' : '#c9d8ef');
+      g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, rr, 0, 7); g.fill();
+      g.strokeStyle = 'rgba(40,60,100,.35)'; g.lineWidth = 1.5; g.stroke();
+    };
+    body(x, y + 2, r);
+    body(x, y - r * 0.85, r * 0.62);
+    // scarf
+    g.fillStyle = color; g.fillRect(x - r * 0.6, y - r * 0.38, r * 1.2, 5);
+    // hat
+    g.fillStyle = dark; g.fillRect(x - 11, y - r * 1.38, 22, 4); g.fillRect(x - 7, y - r * 1.38 - 10, 14, 11);
+    g.fillStyle = color; g.fillRect(x - 7, y - r * 1.38 - 3, 14, 3);
+    // eyes + carrot toward facing direction
+    const fx = u.dirX || 0, fy = u.dirY || 0, l = Math.hypot(fx, fy) || 1, ex = fx / l, ey = fy / l;
+    const hx = x + ex * 3, hy = y - r * 0.85 + ey * 2;
+    g.fillStyle = '#132'; g.beginPath(); g.arc(hx - 3.5, hy - 2, 1.6, 0, 7); g.arc(hx + 3.5, hy - 2, 1.6, 0, 7); g.fill();
+    g.fillStyle = '#ff8a1f'; g.beginPath(); g.moveTo(hx - 2, hy + 1); g.lineTo(hx + 2, hy + 1); g.lineTo(hx + ex * 11, hy + 2 + ey * 6); g.closePath(); g.fill();
+    // hp dots
+    for (let i = 0; i < R.hp; i++) {
+      g.fillStyle = i < u.hp ? color : 'rgba(0,0,0,.15)';
+      g.beginPath(); g.arc(x - 10 + i * 10, y - r * 2.15, 3.6, 0, 7); g.fill();
+    }
+    if (u.big) { g.strokeStyle = '#ffb000'; g.lineWidth = 3; g.beginPath(); g.arc(x, y, r + 7 + Math.sin(performance.now() / 120) * 2, 0, 7); g.stroke(); }
+    if (u.sayT > 0 && u.say) {
+      g.font = '600 15px Segoe UI, sans-serif';
+      const tw = g.measureText(u.say).width + 18, bx = Math.min(W - tw - 4, Math.max(4, x - tw / 2)), by = y - r * 2.15 - 38;
+      g.globalAlpha = Math.min(1, u.sayT * 2);
+      g.fillStyle = '#fff'; g.strokeStyle = dark; g.lineWidth = 2;
+      g.beginPath(); g.roundRect(bx, by, tw, 26, 9); g.fill(); g.stroke();
+      g.fillStyle = '#0d1b2e'; g.fillText(u.say, bx + 9, by + 18); g.globalAlpha = 1;
+    }
+  }
+
+  function draw() {
+    g.save();
+    if (shake > 0) g.translate((Math.random() - .5) * shake, (Math.random() - .5) * shake);
+    g.drawImage(bg, 0, 0);
+    if (!S) { g.restore(); return; }
+    // home strips in the colour of the bot that plays on that side this round
+    g.fillStyle = S.side[0] === 0 ? 'rgba(61,123,255,.08)' : 'rgba(255,77,94,.08)'; g.fillRect(0, 0, 160, H);
+    g.fillStyle = S.side[1] === 0 ? 'rgba(61,123,255,.08)' : 'rgba(255,77,94,.08)'; g.fillRect(W - 160, 0, 160, H);
+    // who plays on which side this round: name + label at the top of each home strip
+    g.font = '800 15px Segoe UI, sans-serif'; g.textAlign = 'center';
+    for (const k of [0, 1]) {
+      const bi = S.side[k], cx = k === 0 ? 80 : W - 80, lab = bi === 0 ? P.blueLabel : P.redLabel;
+      g.fillStyle = COLD[bi]; g.fillText(bots[bi].name, cx, 22);
+      g.font = '600 12px Segoe UI, sans-serif'; g.fillText(lab.toUpperCase(), cx, 38); g.font = '800 15px Segoe UI, sans-serif';
+    }
+    g.textAlign = 'left';
+    // blizzard: everything outside the safe band
+    const half = SnowArena.zoneHalf(S.t);
+    if (half < W / 2) {
+      const x0 = W / 2 - half, x1 = W / 2 + half, tt = performance.now() / 1000;
+      for (const [a, b] of [[0, x0], [x1, W]]) {
+        g.fillStyle = 'rgba(150,200,255,.38)'; g.fillRect(a, 0, b - a, H);
+        g.strokeStyle = 'rgba(255,255,255,.75)'; g.lineWidth = 2; g.beginPath();
+        for (let i = 0; i < (b - a) / 6; i++) {
+          const sx = a + ((i * 97 + tt * 420) % Math.max(1, b - a)), sy = (i * 61 + tt * 260) % H;
+          g.moveTo(sx, sy); g.lineTo(sx + 14, sy + 6);
+        }
+        g.stroke();
+      }
+      g.strokeStyle = 'rgba(80,160,255,.9)'; g.lineWidth = 4; g.setLineDash([14, 10]);
+      g.beginPath(); g.moveTo(x0, 0); g.lineTo(x0, H); g.moveTo(x1, 0); g.lineTo(x1, H); g.stroke(); g.setLineDash([]);
+    }
+    // walls
+    for (const w of S.walls) {
+      const k = w.hp / R.wallHp;
+      if (w.ow && w.w < w.ow) { g.fillStyle = 'rgba(110,165,235,.22)'; g.beginPath(); g.roundRect(w.ox - 4, w.oy + 4, w.ow + 8, w.oh + 4, 14); g.fill(); }
+      g.fillStyle = 'rgba(40,70,120,.2)'; g.beginPath(); g.roundRect(w.x + 5, w.y + 7, w.w, w.h, 8); g.fill();
+      const gr = g.createLinearGradient(w.x, w.y, w.x + w.w, w.y + w.h); gr.addColorStop(0, '#ffffff'); gr.addColorStop(1, '#bcd0ee');
+      g.fillStyle = gr; g.beginPath(); g.roundRect(w.x, w.y, w.w, w.h, 8); g.fill();
+      g.strokeStyle = 'rgba(70,100,150,.45)'; g.lineWidth = 2; g.stroke();
+      if (k < 1) {
+        g.strokeStyle = `rgba(60,90,140,${0.7 - k * 0.5})`; g.lineWidth = 1.5; g.beginPath();
+        const n = Math.round((1 - k) * 6);
+        for (let i = 0; i < n; i++) { const sx = w.x + ((i * 37) % w.w), sy = w.y + ((i * 53) % w.h); g.moveTo(sx, sy); g.lineTo(sx + 8 - (i % 3) * 6, sy + 10); }
+        g.stroke();
+      }
+    }
+    // gift
+    if (S.gift) {
+      const { x, y } = S.gift, b = Math.sin(performance.now() / 200) * 3;
+      g.fillStyle = 'rgba(255,210,63,.25)'; g.beginPath(); g.arc(x, y, 30 + b, 0, 7); g.fill();
+      g.fillStyle = '#e8243c'; g.fillRect(x - 14, y - 12 + b, 28, 24);
+      g.fillStyle = '#ffd23f'; g.fillRect(x - 3, y - 12 + b, 6, 24); g.fillRect(x - 14, y - 2 + b, 28, 5);
+      g.beginPath(); g.ellipse(x - 6, y - 15 + b, 6, 4, -0.5, 0, 7); g.ellipse(x + 6, y - 15 + b, 6, 4, 0.5, 0, 7); g.fill();
+    }
+    // trails + balls
+    for (const t of trail) { g.fillStyle = `rgba(255,255,255,${t.life * 0.5})`; g.beginPath(); g.arc(t.x, t.y, t.r * t.life, 0, 7); g.fill(); }
+    for (const b of S.balls) {
+      const r = b.big ? R.bigBallRadius : R.ballRadius, h = Math.sin(Math.min(1, b.dist / R.range) * Math.PI) * 18;
+      g.fillStyle = 'rgba(40,70,120,.22)'; g.beginPath(); g.ellipse(b.x, b.y + 4, r, r * 0.5, 0, 0, 7); g.fill();
+      g.fillStyle = '#fff'; g.strokeStyle = COL[S.side[b.team]]; g.lineWidth = b.big ? 3 : 1.5;
+      g.beginPath(); g.arc(b.x, b.y - h, r, 0, 7); g.fill(); g.stroke();
+    }
+    // units sorted by y
+    [...S.units].sort((a, b) => a.y - b.y).forEach(u => snowman(u, COL[S.side[u.team]], COLD[S.side[u.team]]));
+    // particles
+    for (const p of parts) {
+      g.globalAlpha = Math.max(0, p.life / p.max);
+      if (p.text) { g.font = '900 22px Segoe UI, sans-serif'; g.textAlign = 'center'; g.fillStyle = p.color; g.strokeStyle = '#0d1b2e'; g.lineWidth = 4; g.strokeText(p.text, p.x, p.y); g.fillText(p.text, p.x, p.y); g.textAlign = 'left'; }
+      else { g.fillStyle = p.color; g.beginPath(); g.arc(p.x, p.y, p.r, 0, 7); g.fill(); }
+    }
+    g.globalAlpha = 1;
+    if (slowmo > 0) { g.fillStyle = `rgba(13,27,46,${slowmo * 0.12})`; g.fillRect(0, 0, W, H); }
+    if (!running && !matchOver) {
+      g.fillStyle = 'rgba(13,27,46,.35)'; g.fillRect(0, 0, W, H);
+      g.fillStyle = '#fff'; g.font = '800 34px Segoe UI, sans-serif'; g.textAlign = 'center';
+      if (round <= 1 && S.t === 0) {
+        g.fillStyle = 'rgba(13,27,46,.55)'; g.fillRect(0, 0, W, H);
+        const card = (bi, y) => {
+          g.fillStyle = COL[bi]; g.font = '900 46px Segoe UI, sans-serif'; g.fillText(bots[bi].name, W / 2, y);
+          g.fillStyle = '#fff'; g.font = '700 18px Segoe UI, sans-serif';
+          g.fillText((bi === 0 ? P.blueLabel : P.redLabel).toUpperCase() + '  ·  ' + bots[bi].src, W / 2, y + 30);
+          if (bots[bi].plan) { g.font = 'italic 20px Segoe UI, sans-serif'; g.fillText('“' + bots[bi].plan + '”', W / 2, y + 60); }
+        };
+        card(0, 170); g.fillStyle = '#fff'; g.font = '900 40px Segoe UI, sans-serif'; g.fillText('VS', W / 2, 330); card(1, 410);
+        g.font = '800 26px Segoe UI, sans-serif'; g.fillStyle = '#fff'; g.fillText('Press SPACE to start', W / 2, 620);
+      } else g.fillText('PAUSED', W / 2, H / 2 + 12);
+      g.textAlign = 'left';
+    }
+    g.restore();
+  }
+
+  function frame(ts) {
+    const dtReal = Math.min(0.05, (ts - (last || ts)) / 1000); last = ts;
+    let timeScale = speed * (slowmo > 0 ? 0.3 : 1);
+    if (running && S && !S.over) {
+      acc += dtReal * timeScale;
+      let n = 0;
+      while (acc >= R.tick && !S.over && n < 40) {
+        acc -= R.tick; n++;
+        const before = S.t;
+        onEvents(SnowArena.step(S));
+        if (before < R.meltStart && S.t >= R.meltStart) { banner('THAW!<small>the walls are melting</small>', 1.4); }
+        if (before < R.stormStart && S.t >= R.stormStart) { banner('BLIZZARD!<small>the field is closing in</small>', 1.6); noise(1.2, 1800, 0.25, 'highpass'); } for (const b of S.balls) trail.push({ x: b.x, y: b.y - Math.sin(Math.min(1, b.dist / R.range) * Math.PI) * 18, r: b.big ? 8 : 4, life: 1 }); }
+      setHud();
+    }
+    if (S && S.over && roundEndT > 0) { roundEndT -= dtReal; if (roundEndT <= 0) finishRound(); }
+    const pdt = dtReal * (slowmo > 0 ? 0.4 : 1);
+    for (const p of parts) { p.x += p.vx * pdt; p.y += p.vy * pdt; p.vx *= 0.92; p.vy *= 0.92; p.life -= pdt; }
+    parts = parts.filter(p => p.life > 0);
+    for (const t of trail) t.life -= dtReal * 4; trail = trail.filter(t => t.life > 0);
+    if (shake > 0) shake = Math.max(0, shake - dtReal * 40);
+    if (slowmo > 0) slowmo -= dtReal;
+    if (bannerT > 0) { bannerT -= dtReal; if (bannerT <= 0) $('banner').classList.remove('on'); }
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  function fit() {
+    const s = Math.min(innerWidth / 1240, (innerHeight - 20) / 820);
+    $('wrap').style.transform = `scale(${s})`;
+  }
+  addEventListener('resize', fit);
+
+  addEventListener('keydown', e => {
+    if (e.code === 'Space') { e.preventDefault(); audio(); if (ac && ac.state === 'suspended') ac.resume(); if (!matchOver) { running = !running; if (running && round === 1 && S && S.t === 0) banner('ROUND 1<small>fight!</small>', 1.4); } }
+    else if (e.key === '1' || e.key === '2' || e.key === '4') { speed = +e.key; setHud(); }
+    else if (e.key === 'r' || e.key === 'R') { $('banner').classList.remove('on'); newMatch(); running = true; banner('ROUND 1<small>fight!</small>', 1.4); }
+    else if ((e.key === 'n' || e.key === 'N') && S && !S.over) { S.over = true; S.winner = -1; S.reason = 'skipped'; roundEndT = 0.01; }
+    else if (e.key === 'h' || e.key === 'H') { $('help').style.display = $('help').style.display === 'none' ? '' : 'none'; }
+  });
+
+  fit();
+  (async () => {
+    try { bots = [await loadBot(P.blue), await loadBot(P.red)]; }
+    catch (e) { err(String(e.message || e)); return; }
+    newMatch(); running = P.auto;
+    requestAnimationFrame(frame);
+  })();
+  window.onerror = (m) => err(m);
+})();
+</script>
+</body>
+</html>
