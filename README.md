@@ -38,3 +38,9 @@ Meta Muse Ember 1.1 в Claude Code через OpenRouter (провайдер Met
 The model files are unchanged (except the Windows app id string in the desktop snow program). Desktop Snow needs Windows 11 and Python 3.10+: unzip `desktop-snow.zip` and run `start_desktop_snow.bat`. The endpoint was free during the test (real spend $0); costs are at Meta's list price.
 
 [Telegram](https://t.me/kostik_neuro) · [YouTube](https://www.youtube.com/@kosti_neuro) · [Рейтинг / Rating](https://rating.kostya.app)
+
+## License · Лицензия
+
+© 2026 Ботанутый Костя. All rights reserved. Play and read the code freely; copying, re-uploading the games to other sites (Yandex Games, Poki, CrazyGames, itch.io…) or selling them needs written permission. Details and third-party licenses: [LICENSE](LICENSE). Original: https://rating.kostya.app
+
+Играть и смотреть код можно; копировать, перезаливать игры на другие площадки и продавать — только с письменного разрешения. Подробно: [LICENSE](LICENSE).
