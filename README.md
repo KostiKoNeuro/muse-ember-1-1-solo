@@ -22,10 +22,14 @@ Meta Muse Ember 1.1 в Claude Code через OpenRouter (провайдер Met
 |---|---|---:|
 | 01 | Снежный шар | 8/10 |
 | 02 | Снег на рабочем столе | 8/10 |
-| 03 | Мультфильм | 9/10 |
+| 03 | Мультфильм | 8/10 |
 | 04 | Бот против чемпиона | 10/10 |
 | 05 | Своя GTA | 4/10 |
-| | **Итого / Total** | **39/50** |
+| | **Итого / Total** | **38/50** |
+
+<!-- cartoon-minus-1 -->
+Балл за мультфильм снижен на 1 после теста [DeepSeek V4.1 Flash 1214](https://youtu.be/xST9UXgomyA). / The cartoon score was lowered by 1 after the [DeepSeek V4.1 Flash 1214](https://youtu.be/xST9UXgomyA) test.
+<!-- /cartoon-minus-1 -->
 
 Официальный бой снежками (seed 1): Crossfire обыграл чемпиона Avalanche 3:1 и стал новым чемпионом канала.
 
