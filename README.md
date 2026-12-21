@@ -1,5 +1,7 @@
 # Meta Muse Ember 1.1: пять тестов / five tests
 
+**📺 YouTube-канал / YouTube channel:** [Ботанутый Костя](https://www.youtube.com/@kosti_neuro)
+
 [Играть и скачать результаты (RU)](https://kostikoneuro.github.io/muse-ember-1-1-solo/?lang=ru) · [Play the results (EN)](https://kostikoneuro.github.io/muse-ember-1-1-solo/?lang=en)
 
 [Смотреть ролик на YouTube](https://youtu.be/H1D-J95oL-Q) · [Watch the video (in Russian)](https://youtu.be/H1D-J95oL-Q)
